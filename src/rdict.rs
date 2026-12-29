@@ -479,8 +479,8 @@ impl Rdict {
         }
     }
 
-    fn __setitem__(&self, key: &Bound<PyAny>, value: &Bound<PyAny>) -> PyResult<()> {
-        self.put(key, value, None)
+    fn __setitem__(&self, key: &Bound<PyAny>, value: &Bound<PyAny>, py: Python) -> PyResult<()> {
+        self.put(key, value, None, py)
     }
 
     /// Insert key value into database.
@@ -497,6 +497,7 @@ impl Rdict {
         key: &Bound<PyAny>,
         value: &Bound<PyAny>,
         write_opt: Option<&WriteOptionsPy>,
+        py: Python,
     ) -> PyResult<()> {
         let db = self.get_db()?;
         let key = encode_key(key, self.opt_py.raw_mode)?;
@@ -506,11 +507,13 @@ impl Rdict {
             None => &self.write_opt,
             Some(opt) => opt,
         };
-        if let Some(cf) = &self.column_family {
-            db.put_cf_opt(cf, key, value, write_opt)
-        } else {
-            db.put_opt(key, value, write_opt)
-        }
+        py.detach(|| {
+            if let Some(cf) = &self.column_family {
+                db.put_cf_opt(cf, key, value, write_opt)
+            } else {
+                db.put_opt(key, value, write_opt)
+            }
+        })
         .map_err(|e| PyException::new_err(e.to_string()))
     }
 
@@ -532,6 +535,7 @@ impl Rdict {
         names: Vec<Bound<PyAny>>,
         values: Vec<Bound<PyAny>>,
         write_opt: Option<&WriteOptionsPy>,
+        py: Python,
     ) -> PyResult<()> {
         let db = self.get_db()?;
         let key = encode_key(key, self.opt_py.raw_mode)?;
@@ -560,7 +564,7 @@ impl Rdict {
         for value in values.iter() {
             values_vec.push(encode_value(value, &self.dumps, self.opt_py.raw_mode)?);
         }
-        db.put_entity_cf_opt(&cf, key, &names_vec, &values_vec, write_opt)
+        py.detach(|| db.put_entity_cf_opt(&cf, key, &names_vec, &values_vec, write_opt))
             .map_err(|e| PyException::new_err(e.to_string()))
     }
 
@@ -666,8 +670,8 @@ impl Rdict {
         }
     }
 
-    fn __delitem__(&self, key: &Bound<PyAny>) -> PyResult<()> {
-        self.delete(key, None)
+    fn __delitem__(&self, key: &Bound<PyAny>, py: Python) -> PyResult<()> {
+        self.delete(key, None, py)
     }
 
     /// Delete entry from the database.
@@ -678,7 +682,7 @@ impl Rdict {
     ///         (or use Rdict.set_write_options to preset a write options used by default).
     #[inline]
     #[pyo3(signature = (key, write_opt = None))]
-    fn delete(&self, key: &Bound<PyAny>, write_opt: Option<&WriteOptionsPy>) -> PyResult<()> {
+    fn delete(&self, key: &Bound<PyAny>, write_opt: Option<&WriteOptionsPy>, py: Python) -> PyResult<()> {
         let db = self.get_db()?;
         let key = encode_key(key, self.opt_py.raw_mode)?;
 
@@ -687,11 +691,13 @@ impl Rdict {
             None => &self.write_opt,
             Some(opt) => opt,
         };
-        if let Some(cf) = &self.column_family {
-            db.delete_cf_opt(cf, key, write_opt)
-        } else {
-            db.delete_opt(key, write_opt)
-        }
+        py.detach(|| {
+            if let Some(cf) = &self.column_family {
+                db.delete_cf_opt(cf, key, write_opt)
+            } else {
+                db.delete_opt(key, write_opt)
+            }
+        })
         .map_err(|e| PyException::new_err(e.to_string()))
     }
 
@@ -1096,6 +1102,7 @@ impl Rdict {
         &self,
         write_batch: &mut WriteBatchPy,
         write_opt: Option<&WriteOptionsPy>,
+        py: Python,
     ) -> PyResult<()> {
         let db = self.get_db()?;
         if self.opt_py.raw_mode != write_batch.raw_mode {
@@ -1114,7 +1121,8 @@ impl Rdict {
             None => &self.write_opt,
             Some(opt) => opt,
         };
-        db.write_opt(write_batch.consume()?, write_opt)
+        let batch = write_batch.consume()?;
+        py.detach(|| db.write_opt(batch, write_opt))
             .map_err(|e| PyException::new_err(e.to_string()))
     }
 
@@ -1130,6 +1138,7 @@ impl Rdict {
         begin: &Bound<PyAny>,
         end: &Bound<PyAny>,
         write_opt: Option<&WriteOptionsPy>,
+        py: Python,
     ) -> PyResult<()> {
         let db = self.get_db()?;
         let from = encode_key(begin, self.opt_py.raw_mode)?;
@@ -1146,7 +1155,7 @@ impl Rdict {
             None => &self.write_opt,
             Some(opt) => opt,
         };
-        db.delete_range_cf_opt(&cf, from, to, write_opt)
+        py.detach(|| db.delete_range_cf_opt(&cf, from, to, write_opt))
             .map_err(|e| PyException::new_err(e.to_string()))
     }
 
