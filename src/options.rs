@@ -539,10 +539,16 @@ impl OptionsPy {
         env: EnvPy,
         ignore_unknown_options: bool,
         cache: CachePy,
+        // used when there is no readable config file
+        fallback_raw_mode: bool,
     ) -> PyResult<(OptionsPy, HashMap<String, OptionsPy>)> {
         let mut config_path = PathBuf::from(path);
         config_path.push(ROCKSDICT_CONFIG_FILE);
-        let rocksdict_config = RocksDictConfig::load(config_path).unwrap_or_default();
+        let rocksdict_config =
+            RocksDictConfig::load(config_path).unwrap_or_else(|_| RocksDictConfig {
+                raw_mode: fallback_raw_mode,
+                ..Default::default()
+            });
         let raw_mode = rocksdict_config.raw_mode;
         let slice_transforms = rocksdict_config.prefix_extractors;
         let load_result = Options::load_latest(path, env.0, ignore_unknown_options, cache.0);
@@ -644,8 +650,9 @@ impl OptionsPy {
         cache: CachePy,
         py: Python<'py>,
     ) -> PyResult<Bound<'py, PyTuple>> {
+        RocksDictConfig::check_dir(path)?;
         let (options, column_families) =
-            OptionsPy::load_latest_inner(path, env, ignore_unknown_options, cache)?;
+            OptionsPy::load_latest_inner(path, env, ignore_unknown_options, cache, true)?;
         let options = Py::new(py, options)?;
         let columns = PyDict::new(py);
         for (name, opt) in column_families {
