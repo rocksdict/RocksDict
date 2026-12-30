@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -135,15 +136,47 @@ impl RocksDictConfig {
     }
 
     pub fn save<P: AsRef<Path>>(&self, path: P) -> PyResult<()> {
-        let config_file = fs::File::options()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(path)?;
-        match serde_json::to_writer(config_file, self) {
-            Ok(_) => Ok(()),
-            Err(e) => Err(PyException::new_err(e.to_string())),
+        let path = path.as_ref();
+        let to_py_err = |e: serde_json::Error| PyException::new_err(e.to_string());
+        let new = serde_json::to_value(self).map_err(to_py_err)?;
+        // leave the file alone if it already says the same
+        let old = fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        if old.as_ref() == Some(&new) {
+            return Ok(());
         }
+        // write a new file and rename it over the old one, so that a crash or
+        // power loss leaves either the old or the new content
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".{}.tmp", std::process::id()));
+        let tmp = PathBuf::from(tmp);
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(&serde_json::to_vec(&new).map_err(to_py_err)?)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)?;
+        // make the rename itself durable
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
+    }
+
+    /// A missing file is fine (the database may come from plain RocksDB),
+    /// a file that cannot be read or parsed is not.
+    pub fn check_dir(dir: &str) -> PyResult<()> {
+        let path = config_file(dir);
+        if !path.exists() {
+            return Ok(());
+        }
+        Self::load(&path).map(|_| ()).map_err(|e| {
+            PyException::new_err(format!(
+                "cannot read {}: {e}. Restore the file, or pass Options explicitly \
+                 to open the database and write it anew",
+                path.display()
+            ))
+        })
     }
 
     pub fn save_to_dir(&self, dir: &str) -> PyResult<()> {
@@ -196,12 +229,17 @@ impl Rdict {
         let pickle = PyModule::import(py, "pickle")?;
         // create db path if missing
         fs::create_dir_all(path).map_err(|e| PyException::new_err(e.to_string()))?;
+        // without explicit options, the settings come from the config file
+        if options.is_none() {
+            RocksDictConfig::check_dir(path)?;
+        }
         // load options
         let options_loaded = OptionsPy::load_latest_inner(
             path,
             EnvPy::default()?,
             false,
             CachePy::new_lru_cache(DEFAULT_LRU_CACHE_SIZE),
+            options.as_ref().map_or(true, |o| o.raw_mode),
         );
         // prioritize passed options over loaded options
         let (options, column_families) = match (options_loaded, options, column_families) {

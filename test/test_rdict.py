@@ -31,6 +31,53 @@ def compare_dicts(test_case: unittest.TestCase, ref_dict: dict, test_dict: Rdict
     test_case.assertEqual({k: v for k, v in test_dict.items()}, ref_dict)
 
 
+class TestConfigFile(unittest.TestCase):
+    path = "./temp_config_file"
+
+    def setUp(self):
+        self.config = os.path.join(self.path, "rocksdict-config.json")
+        db = Rdict(self.path)
+        db["key"] = "value"
+        db.close()
+
+    def tearDown(self):
+        Rdict.destroy(self.path)
+
+    def write_config(self, text):
+        with open(self.config, "w") as f:
+            f.write(text)
+
+    def test_broken_config_is_reported_and_kept(self):
+        for text in ["", '{"raw_mode":']:
+            self.write_config(text)
+            with self.assertRaisesRegex(Exception, "rocksdict-config.json"):
+                Rdict(self.path)
+            with self.assertRaisesRegex(Exception, "rocksdict-config.json"):
+                Options.load_latest(self.path)
+            with open(self.config) as f:
+                self.assertEqual(f.read(), text)
+
+    def test_explicit_options_replace_broken_config(self):
+        db = Rdict(self.path)
+        db.create_column_family("second").close()
+        db.close()
+        self.write_config("")
+        db = Rdict(self.path, Options())
+        self.assertEqual(db["key"], "value")
+        db.close()
+        db = Rdict(self.path)
+        self.assertEqual(db["key"], "value")
+        db.close()
+
+    def test_unchanged_config_is_not_rewritten(self):
+        before = os.stat(self.config)
+        Rdict(self.path).close()
+        after = os.stat(self.config)
+        self.assertEqual(
+            (before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns)
+        )
+
+
 class TestGetDel(unittest.TestCase):
     test_dict = None
     opt = None
